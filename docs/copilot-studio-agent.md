@@ -19,8 +19,10 @@ fails with "does not have permission to custom connector", and it can't be edite
 working for a while, so it looks like it broke later.
 
 1. Copy [copilot-studio-connector.yaml](copilot-studio-connector.yaml) outside the repo, replacing `HOST` (the endpoint
-   `scripts/deploy-azure.sh status` reports, without `https://`) and `TENANT_ID` (`az account show --query tenantId -o
-   tsv`). The pre-commit hook rejects the filled copy if it lands in the repo.
+   `scripts/deploy-azure.sh status` reports, without `https://`) and `API_APP_ID` (the "LCMP MCP API" app's
+   application ID). The pre-commit hook rejects the filled copy if it lands in the repo. Keep its `securityDefinitions`
+   as they are: that is the form Power Apps saves for Azure Active Directory, and a tenant v2.0 URL there imports as
+   the Authorization URL, which the editor then can't reliably change.
 2. In [Power Apps](https://make.powerapps.com), switch to the **same environment as the agent**, then **Solutions →**
    the agent's solution (for an agent in the default environment, **Common Data Services Default Solution**) **→ New →
    Automation → Custom connector → Import an OpenAPI file**, and pick the file.
