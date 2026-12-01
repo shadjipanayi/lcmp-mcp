@@ -283,6 +283,19 @@ describe("support tools", () => {
     assert.deepEqual(asked, ["MSCSPSeats"]);
   });
 
+  it("execute_report runs a report without parameters", async () => {
+    let sent: unknown;
+    const call = await connect({
+      ExecuteReport: (b) => {
+        sent = b.parameters;
+        return { Columns: [{ Name: "id", CellIndex: 0 }], Rows: [{ Cells: [1] }] };
+      },
+    });
+    const r = await call("execute_report", { reportName: "Credit Limits" });
+    assert.notEqual(r.isError, true, r.text);
+    assert.deepEqual(sent, {});
+  });
+
   it("get_customer_overview and get_subscription_status give a Legacy monthly subscription the same effective action", async () => {
     const sub = {
       AccountId: 42,

@@ -1,6 +1,6 @@
 {
   "name": "lcmp-mcp",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Read-only MCP server for the LCMP Marketplace SimpleAPI",
   "main": "dist/index.js",
   "scripts": {

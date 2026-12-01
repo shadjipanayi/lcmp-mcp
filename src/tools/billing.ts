@@ -80,7 +80,8 @@ export function registerBillingTools(server: McpServer, registry: MarketplaceReg
       reportName: z.string().describe("Report name, as returned by get_reports."),
       parameters: z
         .record(z.string(), z.unknown())
-        .describe('Report parameters, e.g. {"startdate": "2026-01-01", "enddate": "2026-01-31"}.'),
+        .default({})
+        .describe('Report parameters; leave empty if the report has none. Example: {"StartDate": "2026-01-01", "EndDate": "2026-01-31"}.'),
       columns: z.array(z.string()).optional().describe("Optional subset of columns to return."),
     },
     run: async ({ reportName, parameters, columns }, client) => {
