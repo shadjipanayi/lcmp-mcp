@@ -120,6 +120,49 @@ describe("limits and filters on the tools", () => {
     assert.deepEqual(r.json.waitingPage, { total: 3, shown: 1, truncated: true });
   });
 
+  it("review_upcoming_renewals: fromDate and toDate list only that period, so earlier rows don't use up the limit", async () => {
+    const iso = (d: number) => new Date(Date.now() + d * 86_400_000).toISOString().slice(0, 10);
+    // Subscriptions 1-3 end within 10 days; 4 and 5 end 40 and 45 days ahead.
+    const ends: Record<number, number> = { 1: 2, 2: 5, 3: 10, 4: 40, 5: 45 };
+    const ids = Object.keys(ends).map(Number);
+    const call = await connect(
+      {
+        GetSubscription: (b) => ({
+          AccountId: b.accountId,
+          ServiceDisplayName: "(NCE) Microsoft 365 Business Premium",
+          AdvancePeriodEndAction: "Renew",
+          AdvancePeriodEndDate: `${iso(ends[Number(b.accountId)])}T00:00:00`,
+        }),
+      },
+      {
+        "Price Protected Services": ids.map((id) => ({ AccountId: id, EndDate: `${iso(ends[id])}T00:00:00` })),
+        MSCSPSeats: ids.map((id) => ({
+          accountId: id,
+          reseller: "Alpha Tech",
+          companyname: `Customer ${id}`,
+          productname: "156469_M365BP_1",
+          seats: 1,
+          hasAdvancePayment: true,
+          ProductDisplayName: "(NCE) Microsoft 365 Business Premium",
+          BillingType: "Prepaid (with 1-year commitment) - P1Y",
+        })),
+        "Scheduled Terminations": [{ "Subscription account Id": 0 }],
+      },
+    );
+    const later = await call("review_upcoming_renewals", { fromDate: iso(30), toDate: iso(50), limit: 2 });
+    assert.equal(later.isError, false, later.text);
+    assert.deepEqual(later.json.renewals.map((x: Rec) => x.accountId), [4, 5]);
+    assert.equal(later.json.summary.endingInWindow, 2);
+    assert.equal(later.json.summary.withinDays, null);
+    const soon = await call("review_upcoming_renewals", { withinDays: 20, limit: 2 });
+    assert.deepEqual(soon.json.renewals.map((x: Rec) => x.accountId), [1, 2]);
+    assert.equal(soon.json.summary.endingInWindow, 3);
+    const backwards = await call("review_upcoming_renewals", { fromDate: iso(50), toDate: iso(30) });
+    assert.equal(backwards.isError, true);
+    const tooFar = await call("review_upcoming_renewals", { toDate: iso(400) });
+    assert.equal(tooFar.isError, true);
+  });
+
   it("rejects a limit above the maximum", async () => {
     const call = await connect({}, { MSCSPSeatDelta: changes });
     const r = await call("review_seat_changes", { limit: 51 });

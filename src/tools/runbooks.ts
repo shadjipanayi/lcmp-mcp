@@ -33,6 +33,9 @@ import {
 import { registerCompositeTool } from "./helpers.js";
 import { customerInput, limitInput, listPage, matchRows, pageInfo, resellerInput } from "./listing.js";
 
+/** A calendar date, YYYY-MM-DD. */
+const dayInput = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD");
+
 /** The parts of the shared subscription view the review tools report. */
 function termOf(view: SubscriptionView) {
   return {
@@ -269,9 +272,14 @@ export function registerRunbookTools(server: McpServer, registry: MarketplaceReg
       "Urgency: 'past_end_date' (<0 days, check why it is still active), 'urgent' (0-31), 'soon' (32-60), 'later'. " +
       "By default only subscriptions with a term of a year or more are listed: monthly terms (NCE P1M, legacy monthly) " +
       "renew every month and would swamp the list (thousands per country). " +
+      "For a calendar period such as next month, pass fromDate and toDate instead of withinDays. " +
       "Makes one GetSubscription call per shortlisted subscription, so it can take a few minutes.",
     input: {
-      withinDays: z.number().int().min(1).max(366).optional().describe("Look-ahead window in days (default 60, as in the runbook)."),
+      withinDays: z.number().int().min(1).max(366).optional().describe("Look-ahead window in days (default 60, as in the runbook). Ignored when toDate is given."),
+      fromDate: dayInput.optional().describe("Only subscriptions ending on or after this date (YYYY-MM-DD), e.g. the first day of next month."),
+      toDate: dayInput
+        .optional()
+        .describe("Only subscriptions ending on or before this date (YYYY-MM-DD), at most 366 days ahead, e.g. the last day of next month."),
       maxSubscriptions: z
         .number()
         .int()
@@ -287,7 +295,16 @@ export function registerRunbookTools(server: McpServer, registry: MarketplaceReg
       customer: customerInput,
       limit: limitInput,
     },
-    run: async ({ withinDays = 60, maxSubscriptions = 150, includeMonthlyTerms = false, reseller: resellerName, customer: customerName, limit }, client, m) => {
+    run: async (
+      { withinDays = 60, fromDate, toDate, maxSubscriptions = 150, includeMonthlyTerms = false, reseller: resellerName, customer: customerName, limit },
+      client,
+      m,
+    ) => {
+      if (fromDate && toDate && fromDate > toDate) throw new Error(`fromDate ${fromDate} is after toDate ${toDate}.`);
+      if (toDate && daysLeft(parseDate(`${toDate}T00:00:00`)!, m.timeZone) > 366) throw new Error(`toDate ${toDate} is more than 366 days ahead.`);
+      // End dates are calendar dates (read as UTC), so comparing their YYYY-MM-DD form with the bounds is exact.
+      const inPeriod = (end: Date, days: number) =>
+        (toDate ? isoDay(end)! <= toDate : days <= withinDays) && (!fromDate || isoDay(end)! >= fromDate);
       const [priceProtected, seats, scheduled] = await Promise.all([
         runReport(client, "Price Protected Services"),
         readSeats(client),
@@ -307,9 +324,9 @@ export function registerRunbookTools(server: McpServer, registry: MarketplaceReg
       const shortlist = [...earliest.values()]
         .map((r) => {
           const end = parseDate(pick(r, "EndDate"));
-          return { r, days: end ? daysLeft(end, m.timeZone) : undefined };
+          return { r, end, days: end ? daysLeft(end, m.timeZone) : undefined };
         })
-        .filter((x): x is { r: Rec; days: number } => x.days !== undefined && x.days <= withinDays)
+        .filter((x): x is { r: Rec; end: Date; days: number } => x.end !== undefined && x.days !== undefined && inPeriod(x.end, x.days))
         .filter((x) => {
           const s = seatsById.get(str(pick(x.r, "AccountId")));
           return s !== undefined && !s.trial;
@@ -356,7 +373,9 @@ export function registerRunbookTools(server: McpServer, registry: MarketplaceReg
 
       return {
         summary: {
-          withinDays,
+          withinDays: toDate ? null : withinDays,
+          fromDate: fromDate ?? null,
+          toDate: toDate ?? null,
           endingInWindow: shortlist.length,
           monthlyTermsInWindow: monthlyCount,
           listed: listed.length,
