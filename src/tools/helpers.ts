@@ -163,12 +163,35 @@ export function registerReadTool(server: McpServer, registry: MarketplaceRegistr
   );
 }
 
+/** Every composite tool registered so far, by name, so one workflow can run another in-process (see workflows.ts). */
+export const compositeSpecs = new Map<string, CompositeToolSpec<any>>();
+
+/**
+ * Runs a composite tool's logic against one marketplace, with the report cache's scope when the tool runs reports.
+ * `log` receives the fields the tool adds to its usage line. Returns undefined when the tool found nothing.
+ */
+export async function runComposite(spec: CompositeToolSpec<any>, args: Record<string, unknown>, m: Marketplace, log: Record<string, unknown> = {}) {
+  if (!spec.cachesReports) return spec.run(args, m.client, m);
+  const { refresh, ...toolArgs } = args;
+  const scope = m.reports.scope(m.client, refresh === true);
+  let data: unknown;
+  try {
+    data = await spec.run(toolArgs, scope.port, m);
+  } finally {
+    log.fromCache = scope.allFromCache;
+  }
+  if (data === undefined) return data;
+  const dataAsOf = new Date(scope.dataAsOf).toISOString();
+  return data && typeof data === "object" && !Array.isArray(data) ? { ...data, dataAsOf } : { dataAsOf, result: data };
+}
+
 /** Registers a read-only tool that runs a multi-step workflow (several API calls plus business rules). */
 export function registerCompositeTool<Shape extends z.ZodRawShape>(
   server: McpServer,
   registry: MarketplaceRegistry,
   spec: CompositeToolSpec<Shape>,
 ): void {
+  compositeSpecs.set(spec.name, spec);
   server.registerTool(
     spec.name,
     {
@@ -179,20 +202,7 @@ export function registerCompositeTool<Shape extends z.ZodRawShape>(
     },
     // The SDK has already validated args against the input schema.
     (args: Record<string, unknown>, ctx: CallContext) =>
-      handle(spec.name, registry, args, ctx, async (m, rest, log) => {
-        if (!spec.cachesReports) return spec.run(rest as z.infer<z.ZodObject<Shape>>, m.client, m);
-        const { refresh, ...toolArgs } = rest;
-        const scope = m.reports.scope(m.client, refresh === true);
-        let data: unknown;
-        try {
-          data = await spec.run(toolArgs as z.infer<z.ZodObject<Shape>>, scope.port, m);
-        } finally {
-          log.fromCache = scope.allFromCache;
-        }
-        if (data === undefined) return data;
-        const dataAsOf = new Date(scope.dataAsOf).toISOString();
-        return data && typeof data === "object" && !Array.isArray(data) ? { ...data, dataAsOf } : { dataAsOf, result: data };
-      }),
+      handle(spec.name, registry, args, ctx, (m, rest, log) => runComposite(spec, rest, m, log)),
   );
 }
 

@@ -206,6 +206,7 @@ finish() {
 #   scripts/deploy-azure.sh update              build the image for package.json's version and roll the app to it
 #   scripts/deploy-azure.sh credentials CODE    store a country's username/password again, then reload the app
 #   scripts/deploy-azure.sh restart             restart the running revision
+#   scripts/deploy-azure.sh access              give LCMP.Read to ACCESS_GROUP (azure.conf) and to you
 #
 # Names come from scripts/azure.conf (override with AZURE_CONF=path). Run from the repo root in Git Bash.
 
@@ -676,6 +677,7 @@ case "${1:-deploy}" in
   update) cmd_update; return ;;
   credentials) cmd_credentials "${2:-}"; return ;;
   restart) sign_in; resolve; restart_app; return ;;
+  access) sign_in; resolve; do_access; return ;;
   help|-h|--help) sed -n '/^# Deploys lcmp-mcp/,/^# Names come/p' "$0" | sed 's/^# \{0,1\}//'; return ;;
   *) die "Unknown command $1. Try: $0 help" ;;
 esac

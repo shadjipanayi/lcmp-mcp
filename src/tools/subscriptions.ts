@@ -1,9 +1,46 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { MarketplaceRegistry } from "../marketplaces.js";
-import { accountId, registerReadTools, resellerContext } from "./helpers.js";
+import { accountId, registerCompositeTool, registerReadTools, resellerContext } from "./helpers.js";
+import { limitInput, listPage, pageInfo } from "./listing.js";
 
 export function registerSubscriptionTools(server: McpServer, registry: MarketplaceRegistry): void {
+  // A composite so it can cap the list (`limit`). Its rows have no reseller or end date, so only `limit` applies here.
+  registerCompositeTool(server, registry, {
+    name: "get_subscriptions",
+    title: "List subscriptions",
+    description:
+      "List all subscriptions under a parent (company) Account ID, one compact row each (ID, service, state, " +
+      "provisioning status, error). Use get_subscription or get_subscription_status for fields and end dates. " +
+      "`limit` caps the rows; `total` counts all of them.",
+    input: {
+      parentAccountId: accountId("parent"),
+      resellerContext,
+      excludeUserLevel: z.boolean().optional().describe("If true, user-level subscriptions are excluded."),
+      limit: limitInput,
+    },
+    run: async ({ parentAccountId, resellerContext: context, excludeUserLevel, limit }, client) => {
+      const body = Object.fromEntries(
+        Object.entries({ parentAccountId, resellerContext: context, excludeUserLevel }).filter(([, v]) => v !== undefined),
+      );
+      const data = await client.call("GetSubscriptions", body, "heavy");
+      if (!Array.isArray(data)) return data;
+      const rows = data.map((s: Record<string, unknown>) => ({
+        accountId: s.AccountId,
+        service: s.ServiceDisplayName ?? s.ServiceName,
+        serviceName: s.ServiceName,
+        vendor: s.VendorDisplayName ?? null,
+        state: s.AccountState,
+        provisioningStatus: s.ProvisioningStatus ?? s.Status ?? null,
+        errorDetails: s.ErrorDetails || null,
+        billingStartDate: s.BillingStartDate ?? null,
+        vendorReferenceId: s.VendorReferenceId ?? null,
+      }));
+      const page = listPage(rows, { limit }, {});
+      return { count: rows.length, ...pageInfo(rows.length, page.rows.length), subscriptions: page.rows };
+    },
+  });
+
   registerReadTools(server, registry, [
     {
       name: "get_subscription",
@@ -11,37 +48,6 @@ export function registerSubscriptionTools(server: McpServer, registry: Marketpla
       title: "Get subscription",
       description: "Get a subscription by its subscription Account ID.",
       input: { accountId: accountId("subscription"), resellerContext },
-    },
-    {
-      name: "get_subscriptions",
-      operation: "GetSubscriptions",
-      title: "List subscriptions",
-      description:
-        "List all subscriptions under a parent (company) Account ID, one compact row each (ID, service, state, " +
-        "provisioning status, error). Use get_subscription or get_subscription_status for fields and end dates.",
-      workload: "heavy",
-      transform: (data) =>
-        Array.isArray(data)
-          ? {
-              count: data.length,
-              subscriptions: data.map((s: Record<string, unknown>) => ({
-                accountId: s.AccountId,
-                service: s.ServiceDisplayName ?? s.ServiceName,
-                serviceName: s.ServiceName,
-                vendor: s.VendorDisplayName ?? null,
-                state: s.AccountState,
-                provisioningStatus: s.ProvisioningStatus ?? s.Status ?? null,
-                errorDetails: s.ErrorDetails || null,
-                billingStartDate: s.BillingStartDate ?? null,
-                vendorReferenceId: s.VendorReferenceId ?? null,
-              })),
-            }
-          : data,
-      input: {
-        parentAccountId: accountId("parent"),
-        resellerContext,
-        excludeUserLevel: z.boolean().optional().describe("If true, user-level subscriptions are excluded."),
-      },
     },
     {
       name: "get_subscription_with_addons",

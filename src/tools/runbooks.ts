@@ -31,6 +31,7 @@ import {
   urgency,
 } from "../subscription.js";
 import { registerCompositeTool } from "./helpers.js";
+import { customerInput, limitInput, listPage, matchRows, pageInfo, resellerInput } from "./listing.js";
 
 /** The parts of the shared subscription view the review tools report. */
 function termOf(view: SubscriptionView) {
@@ -78,8 +79,10 @@ export function registerRunbookTools(server: McpServer, registry: MarketplaceReg
       "Daily ops check (runbook AllMarketplacesWaitingAndFailedProvisionings). Runs the 'Waiting provisioning requests' and " +
       "'Failed provisioning details' reports and classifies waiting requests by age: 'stuck_renewal' = RENEW action still " +
       "WAITING after 1+ day; 'overdue' = any request waiting 2+ days; 'recent' otherwise. Failed requests list the target " +
-      "account, product, action, CSP and the vendor error. If one report fails, the other half is still returned.",
-    run: async (_args, client) => {
+      "account, product, action, CSP and the vendor error. If one report fails, the other half is still returned. " +
+      "`limit` caps the waiting and failed lists; the summary counts always cover all of them.",
+    input: { limit: limitInput },
+    run: async ({ limit }, client) => {
       // The runbook's 'Failed provisioning requests' report isn't granted to the MCP users; 'Failed provisioning
       // details' is (columns Target, ProductName, Action, CSP, ErrorDetails). The halves run independently.
       const { values, errors, allFailed } = await settle({
@@ -134,6 +137,8 @@ export function registerRunbookTools(server: McpServer, registry: MarketplaceReg
         .sort((a, b) => b[1] - a[1])
         .slice(0, 10)
         .map(([product, count]) => ({ product, count }));
+      const waitingShown = listPage(waitingItems, { limit }, {}).rows;
+      const failedShown = listPage(failedItems, { limit }, {}).rows;
       return {
         summary: {
           ...(waiting ? {
@@ -147,8 +152,8 @@ export function registerRunbookTools(server: McpServer, registry: MarketplaceReg
         suggestedAction:
           "Investigate stuck/overdue items and failed requests with get_subscription_status. Retrying a failed provisioning " +
           "(RetryLastFailedProvisioning) is a write operation and must be done in the Marketplace UI.",
-        ...(waiting ? { waiting: waitingItems } : {}),
-        ...(failed ? { failed: failedItems } : {}),
+        ...(waiting ? { waiting: waitingShown, waitingPage: pageInfo(waitingItems.length, waitingShown.length) } : {}),
+        ...(failed ? { failed: failedShown, failedPage: pageInfo(failedItems.length, failedShown.length) } : {}),
       };
     },
   });
@@ -170,8 +175,10 @@ export function registerRunbookTools(server: McpServer, registry: MarketplaceReg
         .max(200)
         .optional()
         .describe("How many recently completed credit orders to include (default 20)."),
+      reseller: resellerInput.describe("Only resellers whose display name contains this text (case-insensitive). Orders are not filtered."),
+      limit: limitInput,
     },
-    run: async ({ recentCompletedOrders = 20 }, client) => {
+    run: async ({ recentCompletedOrders = 20, reseller: resellerName, limit }, client) => {
       // The two halves need different permissions; report a failure in one without losing the other.
       const { values, errors, allFailed } = await settle({
         "credit limits": runReport(client, "Credit Limits"),
@@ -180,7 +187,8 @@ export function registerRunbookTools(server: McpServer, registry: MarketplaceReg
       if (allFailed) throw new Error(errors.join(" | "));
       const limits = values["credit limits"];
       const orders = values["credit orders"];
-      const resellers = (limits ?? []).map((r) => ({
+      const matchedLimits = matchRows(limits ?? [], { reseller: resellerName }, { reseller: (r) => pick(r, "DisplayName") });
+      const resellers = matchedLimits.map((r) => ({
         rootOrganization: pick(r, "Root Organization"),
         accountId: pick(r, "AccountId"),
         displayName: pick(r, "DisplayName"),
@@ -234,9 +242,17 @@ export function registerRunbookTools(server: McpServer, registry: MarketplaceReg
           "Policy: resellers without a credit limit get it set to 0 (the CountriesResellersCreditLimitNotSet runbook does this " +
           "daily) and Finance reviews them. Over-limit resellers block new orders through credit-check approval. " +
           "Setting limits and approving/declining orders are write operations and are not available in this server.",
-        ...(limits ? { noCreditLimitSet: noLimit, overCreditLimit: overLimit } : {}),
+        ...(limits
+          ? {
+              noCreditLimitSet: listPage(noLimit, { limit }, {}).rows,
+              overCreditLimit: listPage(overLimit, { limit }, {}).rows,
+            }
+          : {}),
         ...(orders !== undefined
-          ? { pendingCreditOrders: pending, recentCompletedCreditOrders: completed.slice(0, recentCompletedOrders) }
+          ? {
+              pendingCreditOrders: listPage(pending, { limit }, {}).rows,
+              recentCompletedCreditOrders: completed.slice(0, limit === undefined ? recentCompletedOrders : Math.min(recentCompletedOrders, limit)),
+            }
           : {}),
       };
     },
@@ -267,8 +283,11 @@ export function registerRunbookTools(server: McpServer, registry: MarketplaceReg
         .boolean()
         .optional()
         .describe("Also list monthly-term subscriptions (NCE P1M, legacy monthly), which renew every month (default false)."),
+      reseller: resellerInput,
+      customer: customerInput,
+      limit: limitInput,
     },
-    run: async ({ withinDays = 60, maxSubscriptions = 150, includeMonthlyTerms = false }, client, m) => {
+    run: async ({ withinDays = 60, maxSubscriptions = 150, includeMonthlyTerms = false, reseller: resellerName, customer: customerName, limit }, client, m) => {
       const [priceProtected, seats, scheduled] = await Promise.all([
         runReport(client, "Price Protected Services"),
         readSeats(client),
@@ -294,6 +313,11 @@ export function registerRunbookTools(server: McpServer, registry: MarketplaceReg
         .filter((x) => {
           const s = seatsById.get(str(pick(x.r, "AccountId")));
           return s !== undefined && !s.trial;
+        })
+        // Filtered before the GetSubscription calls below, so a narrow query doesn't spend them on other resellers.
+        .filter((x) => {
+          const s = seatsById.get(str(pick(x.r, "AccountId")))!;
+          return matchRows([s], { reseller: resellerName, customer: customerName }, { reseller: (r) => r.reseller, customer: (r) => r.customer }).length === 1;
         })
         .sort((a, b) => a.days - b.days);
       const monthly = (x: { r: Rec }) => seatsById.get(str(pick(x.r, "AccountId")))!.monthlyTerm;
@@ -352,7 +376,8 @@ export function registerRunbookTools(server: McpServer, registry: MarketplaceReg
             ? [`Only the ${toCheck.length} soonest-ending of ${listed.length} subscriptions were checked; raise maxSubscriptions to see more.`]
             : []),
         ],
-        renewals,
+        renewals: listPage(renewals, { limit }, {}).rows,
+        renewalsPage: pageInfo(renewals.length, listPage(renewals, { limit }, {}).rows.length),
         errors,
       };
     },
@@ -368,9 +393,16 @@ export function registerRunbookTools(server: McpServer, registry: MarketplaceReg
       "end of the trial; company policy (applied daily by the runbook) is to switch them to 'Terminate'.",
     input: {
       maxSubscriptions: z.number().int().min(1).max(1000).optional().describe("Cap on GetSubscription calls (default 150)."),
+      reseller: resellerInput,
+      customer: customerInput,
+      limit: limitInput,
     },
-    run: async ({ maxSubscriptions = 150 }, client, m) => {
-      const trials = (await readSeats(client)).filter((s) => s.trial && s.cspModel === "NCE");
+    run: async ({ maxSubscriptions = 150, reseller: resellerName, customer: customerName, limit }, client, m) => {
+      const trials = matchRows(
+        (await readSeats(client)).filter((s) => s.trial && s.cspModel === "NCE"),
+        { reseller: resellerName, customer: customerName },
+        { reseller: (s) => s.reseller, customer: (s) => s.customer },
+      );
       const toCheck = trials.slice(0, maxSubscriptions);
       const errors: { accountId: string; error: string }[] = [];
       const fetched = await fetchSubscriptions(client, toCheck.map((s) => s.accountId));
@@ -401,7 +433,8 @@ export function registerRunbookTools(server: McpServer, registry: MarketplaceReg
         suggestedAction:
           "Trials set to 'Renew' should be switched to 'Terminate' unless the reseller confirmed the conversion. " +
           "Changing the end-date action is a write operation and is not available in this server.",
-        trials: items,
+        trials: listPage(items, { limit }, {}).rows,
+        trialsPage: pageInfo(items.length, listPage(items, { limit }, {}).rows.length),
         errors,
       };
     },
@@ -419,14 +452,21 @@ export function registerRunbookTools(server: McpServer, registry: MarketplaceReg
       startDate: z.string().optional().describe("Start date YYYY-MM-DD (default today, in the marketplace's local time zone)."),
       endDate: z.string().optional().describe("End date YYYY-MM-DD, exclusive (default the day after startDate)."),
       threshold: z.number().int().min(1).optional().describe("Minimum absolute seat delta to list a change (default 1)."),
+      reseller: resellerInput,
+      customer: customerInput,
+      limit: limitInput,
     },
-    run: async ({ startDate, endDate, threshold = 1 }, client, m) => {
+    run: async ({ startDate, endDate, threshold = 1, reseller: resellerName, customer: customerName, limit }, client, m) => {
       const start = parseDate(startDate ?? todayIn(m.timeZone));
       if (!start) throw new Error(`Invalid startDate: ${startDate}`);
       const end = endDate ? parseDate(endDate) : new Date(start.getTime() + 86_400_000);
       if (!end) throw new Error(`Invalid endDate: ${endDate}`);
       const params = { StartDate: isoDay(start), EndDate: isoDay(end) };
-      const rows = (await runReport(client, "MSCSPSeatDelta", params)).filter((r) => !isTrial(pick(r, "BillingType")));
+      const rows = matchRows(
+        (await runReport(client, "MSCSPSeatDelta", params)).filter((r) => !isTrial(pick(r, "BillingType"))),
+        { reseller: resellerName, customer: customerName },
+        { reseller: (r) => pick(r, "Reseller"), customer: (r) => pick(r, "CompanyName") },
+      );
 
       let added = 0;
       let removed = 0;
@@ -454,7 +494,8 @@ export function registerRunbookTools(server: McpServer, registry: MarketplaceReg
       return {
         period: params,
         summary: { seatsAdded: added, seatsRemoved: removed, netDelta: added + removed, changesListed: changes.length, threshold },
-        changes,
+        changes: listPage(changes, { limit }, {}).rows,
+        changesPage: pageInfo(changes.length, listPage(changes, { limit }, {}).rows.length),
       };
     },
   });

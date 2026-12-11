@@ -15,7 +15,7 @@ import type { InvoicePeriod } from "../invoices.js";
 import type { MarketplaceRegistry } from "../marketplaces.js";
 import { type Rec, settle, str } from "../reports.js";
 import { type SubscriptionView, describeSubscription, fetchSubscriptions } from "../subscription.js";
-import { registerCompositeTool } from "./helpers.js";
+import { compositeSpecs, registerCompositeTool, runComposite } from "./helpers.js";
 
 const MAX_MATCHES = 25;
 /** Active subscriptions fetched one by one for their end dates in get_customer_overview. */
@@ -89,8 +89,9 @@ export function registerSupportTools(server: McpServer, registry: MarketplaceReg
     description:
       "One-call summary of a customer company or reseller: account details, its reseller, credit limit, users and " +
       "subscriptions (service, CSP model NCE/Legacy, state, provisioning status/errors, end date, days left, urgency and " +
-      "end-date action). For a reseller, lists its customers instead of subscriptions (for the marketplace root, its " +
-      "resellers). Urgency: 'past_end_date' (<0 days left), 'urgent' (0-31), 'soon' (32-60), 'later'.",
+      "end-date action), and the last closed month's invoice totals (`lastInvoice`, not for the marketplace root). For a " +
+      "reseller, lists its customers instead of subscriptions (for the marketplace root, its resellers). Urgency: " +
+      "'past_end_date' (<0 days left), 'urgent' (0-31), 'soon' (32-60), 'later'.",
     input: {
       accountId: z.number().int().optional().describe("Company or reseller Account ID."),
       vatId: z.string().optional().describe("VAT ID, if the Account ID is not known."),
@@ -107,6 +108,8 @@ export function registerSupportTools(server: McpServer, registry: MarketplaceReg
         settle({
           "credit limit": client.call("GetCreditLimit", { accountId: id }),
           users: client.call("GetUsers", { companyAccountId: id }),
+          // Last closed month's invoice totals; the first call per month downloads the marketplace's invoices (minutes).
+          "last invoice": role === "root" ? undefined : runComposite(compositeSpecs.get("get_customer_invoices")!, { accountId: id, maxLines: 0 }, m),
           subscriptions: hasChildren ? undefined : client.call("GetSubscriptions", { parentAccountId: id }, "heavy"),
           [role === "root" ? "resellers" : "customers"]: hasChildren ? client.call("GetCompanies", { parentAccountId: id }, "heavy") : undefined,
         }),
@@ -161,6 +164,7 @@ export function registerSupportTools(server: McpServer, registry: MarketplaceReg
                 },
                 subscriptions: subList,
               }),
+        lastInvoice: values["last invoice"] ?? null,
         userCount: userList.length,
         users: userList.slice(0, 100),
         ...(errors.length ? { errors } : {}),

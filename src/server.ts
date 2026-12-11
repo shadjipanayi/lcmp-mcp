@@ -7,8 +7,9 @@ import { registerMarketplaceTools } from "./tools/marketplace.js";
 import { registerRunbookTools } from "./tools/runbooks.js";
 import { registerSubscriptionTools } from "./tools/subscriptions.js";
 import { registerSupportTools } from "./tools/support.js";
+import { registerWorkflowTools } from "./tools/workflows.js";
 
-export const SERVER_VERSION = "0.3.0";
+export const SERVER_VERSION = "0.5.0";
 
 /**
  * Builds an MCP server with every tool. Cheap to call: state worth keeping (API sessions, the customer directory
@@ -25,9 +26,12 @@ export function createServer(registry: MarketplaceRegistry): McpServer {
         "Hierarchy per marketplace: distributor -> reseller -> customer company -> users / subscriptions. Invoices are issued " +
         "to resellers; each line names the end customer. " +
         "For support questions start with: find_account (by name, VAT or ID), get_customer_overview, " +
-        "get_subscription_status, get_customer_invoices. Products with '(NCE)' in the name are New Commerce; others are Legacy CSP. " +
+        "get_subscription_status, get_customer_invoices. For one reseller use get_reseller_overview; for everything that " +
+        "needs attention today use get_daily_digest. Products with '(NCE)' in the name are New Commerce; others are Legacy CSP. " +
         "For operational checks use the review_* tools (provisioning, credit, renewals, NCE trials, seat changes, " +
-        "consumption forecast, inactive resellers); they mirror the team's automation runbooks. " +
+        "consumption forecast, inactive resellers); they mirror the team's automation runbooks. Lists take optional reseller, " +
+        "customer, daysAhead and limit inputs: pass limit (max 50) to keep answers short, and say when `total` is larger than " +
+        "the rows shown. " +
         "Use get_reports before execute_report. Avoid heavy reports during the platform's billing run " +
         "(00:00-02:50 UTC) and Azure sync (05:30-06:30 UTC): they time out.",
     },
@@ -49,5 +53,6 @@ export function createServer(registry: MarketplaceRegistry): McpServer {
   registerBillingTools(server, registry);
   registerMarketplaceTools(server, registry);
   registerRunbookTools(server, registry);
+  registerWorkflowTools(server, registry);
   return server;
 }
